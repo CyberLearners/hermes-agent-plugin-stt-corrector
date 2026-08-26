@@ -13,6 +13,11 @@ Both tools support the same three backends as the original script
 (`anthropic`, `openai`, `google`) and are hidden from the model entirely
 if none of `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GOOGLE_API_KEY` is set.
 
+## Requirements
+Follow the instructions given in 
+https://hermes-agent.nousresearch.com/docs/developer-guide/plugins#lazy-install-optional-python-dependencies 
+for ensuring python dependencies are installed.
+
 ## Install
 
 ```bash

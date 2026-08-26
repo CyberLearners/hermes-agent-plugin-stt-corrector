@@ -14,6 +14,26 @@ provides_tools:
   - correct_transcript_text
   - correct_transcript_files
 
+# Python dependencies for this tool as explained in the plugin manifest reference
+# available at https://hermes-agent.nousresearch.com/docs/developer-guide/plugins#manifest-v2-reference
+#
+# These dependencies won't be installed unless them are set explicitly 
+# inside the `LAZY_DEPS`
+# `~/.hermes/hermes-agent/tools/lazy_deps.py`
+# and also authorized via security setting in `~/.hermes/config.yaml` file:
+# ```
+# security:
+#     allow_lazy_installs: true
+# ```
+#
+# So in order to accomplish with python dependencies security.allow_lazy_installs shall be enabled in config.yaml
+# following the instructions from this page
+# https://hermes-agent.nousresearch.com/docs/user-guide/security#lazy-install-of-optional-dependencies
+
+python_dependencies: 
+  - "google-genai>=2.19.0,<3"
+  - "tiktoken>=0.14.0,<1"
+
 # Deliberately NOT using requires_env here: the underlying script supports
 # three interchangeable backends (anthropic / openai / google), each with
 # its own API key. requires_env hard-gates the *whole plugin* on ONE var

@@ -9,7 +9,7 @@ import json
 import logging
 import os
 
-from . import corrector
+from tools.lazy_deps import ensure, FeatureUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +38,18 @@ def _validate_backend_and_key(backend_name: str):
 
 
 def correct_transcript_text(args: dict, **kwargs) -> str:
+
+    # Check for the availability of python_depedencies (see plugin.yaml)
+    # @see https://hermes-agent.nousresearch.com/docs/developer-guide/plugins#lazy-install-optional-python-dependencies
+    try:
+        ensure("plugins.transcript-corrector")   # key must be in LAZY_DEPS
+    except FeatureUnavailable as exc:
+        return {"error": str(exc)}
+
+    # Once the dependencies are met we can safely import them
+    # That's why corrector isn't imported earlier (cause contains imports referring dependencies what potentially not be met) 
+    from . import corrector
+
     text = (args.get("text") or "").strip()
     if not text:
         return json.dumps({"error": "No text provided."})
@@ -64,6 +76,18 @@ def correct_transcript_text(args: dict, **kwargs) -> str:
 
 
 def correct_transcript_files(args: dict, **kwargs) -> str:
+
+    # Check for the availability of python_depedencies (see plugin.yaml)
+    # @see https://hermes-agent.nousresearch.com/docs/developer-guide/plugins#lazy-install-optional-python-dependencies
+    try:
+        ensure("plugins.transcript-corrector")   # key must be in LAZY_DEPS
+    except FeatureUnavailable as exc:
+        return {"error": str(exc)}
+
+    # Once the dependencies are met we can safely import them
+    # That's why corrector isn't imported earlier (cause contains imports referring dependencies what potentially not be met) 
+    from . import corrector
+
     input_dir = args.get("input_dir", "")
     output_dir = args.get("output_dir", "")
     if not input_dir or not output_dir:
