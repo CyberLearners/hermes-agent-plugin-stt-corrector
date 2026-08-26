@@ -61,28 +61,6 @@ resultado en /home/me/transcripciones_corregidas
 HERMES_PLUGINS_DEBUG=1 hermes plugins list
 ```
 
-## Notes / deliberate changes from the original script
-
-- **No `requires_env` in `plugin.yaml`.** Your script supports 3
-  interchangeable backends with 3 different keys; `requires_env` would
-  hard-gate the whole plugin on one specific var. Instead, both tools use
-  `check_fn=has_backend_key_available` (hides the tools if *none* of the
-  three keys are set), and the handler checks the *specific* requested
-  backend's key at call time, returning a clear `{"error": "..."}` if
-  it's missing.
-- **`GoogleBackend._call` bug fix.** It was reading the module-level
-  `SYSTEM_PROMPT` constant instead of the `system_prompt` argument it
-  receives — inconsistent with the other two backends and with the
-  `LLMBackend` contract. Fixed to use the parameter.
-- **Colab `userdata.get("API_KEY")` fallback removed** — dead code
-  outside a Colab notebook.
-- **`correct_directory()` returns a summary dict** (per-file status:
-  `ok` / `skipped` / `error`) instead of only logging, since a tool call
-  needs a return value the model can act on.
-- **`--dry-run` and `PipelineConfig` were dropped** — not obviously
-  useful as a synchronous tool call. Easy to add back as a `preview:
-  bool` arg on `correct_transcript_files` if you want a "how many files/
-  chunks would this touch" mode before committing to a batch run.
 
 ## Extending
 

@@ -1,33 +1,77 @@
 """
 corrector.py -- Correction engine for Spanish ASR transcripts.
 
-Ported from the original standalone CLI script (correct_transcripts.py)
-into a library module used by this plugin's tool handlers.
+=======================
 
-Differences from the original script:
-- The Colab `userdata.get("API_KEY")` fallback was dropped -- it only
-  applied inside Google Colab notebooks and was dead code anywhere else
-  (the NameError it depended on to no-op was itself a tell).
-- `GoogleBackend._call` now uses the `system_prompt` argument it receives
-  (`system_instruction=system_prompt`) instead of silently reading the
-  module-level `SYSTEM_PROMPT` constant. That was inconsistent with
-  `AnthropicBackend` / `OpenAIBackend` and with the `LLMBackend` ABC's
-  contract -- harmless today because the two always happen to be equal,
-  but a latent bug if that ever changes.
-- argparse/CLI plumbing and `main()` are gone. The directory-batch
-  workflow (previously `process_file` + `run_pipeline`) is exposed as
-  `correct_directory()`, returning a structured summary dict instead of
-  only logging.
-- `PipelineConfig` / `dry_run` were dropped -- not meaningful as a
-  synchronous tool call. Add back later if you want a "preview only"
-  mode.
+Corrige automáticamente la ortografía, gramática y puntuación de
+transcripciones de YouTube generadas por reconocimiento de voz (ASR),
+originalmente en español de España y sin puntuación, mayúsculas ni
+estructura de párrafos.
 
-Everything else -- system prompt, chunking strategy, sliding-context
-continuity between chunks, retry/backoff -- is unchanged.
+El script NO reescribe ni resume el contenido: únicamente añade
+mayúsculas, puntuación (puntos, comas, punto y coma, interrogaciones,
+exclamaciones) y separa el texto en párrafos semánticos, respetando al
+máximo el registro oral y el vocabulario original del hablante. La
+corrección de ortografía/gramática se limita a errores evidentes de la
+transcripción automática.
+
+------------------------------------------------------------------
+INSTALACIÓN
+------------------------------------------------------------------
+    pip install anthropic          # si usas --backend anthropic (por defecto)
+    pip install openai             # si usas --backend openai
+    pip install google-generativeai # si usas --backend google
+    pip install tiktoken           # opcional, mejora la estimación de tokens
+
+
+------------------------------------------------------------------
+CONFIGURACIÓN
+------------------------------------------------------------------
+Define la API key del proveedor elegido como variable de entorno:
+
+    export ANTHROPIC_API_KEY="sk-ant-..."
+    export OPENAI_API_KEY="..."
+    export OPENAI_API_KEY="sk-..."
+
+------------------------------------------------------------------
+USO
+------------------------------------------------------------------
+    # Corregir todos los .md de una carpeta con Claude (por defecto)
+    python correct_transcripts.py \
+        --input-dir /ruta/a/las/transcripciones \
+        --output-dir ./transcripciones_corregidas
+
+    # Lo mismo pero con OpenAI
+    python correct_transcripts.py --backend openai --model gpt-4o
+
+    # Simulación sin gastar tokens: solo informa de cuántos fragmentos
+    # se generarían por archivo
+    python correct_transcripts.py --dry-run -v
+
+    # Forzar regeneración de archivos ya corregidos, con más paralelismo
+    python correct_transcripts.py --overwrite --max-workers 6
+
+------------------------------------------------------------------
+DISEÑO
+------------------------------------------------------------------
+- Cada archivo se procesa en fragmentos ("chunks") de como máximo
+  `--max-chunk-words` palabras, para no exceder la ventana de contexto
+  del modelo en transcripciones muy largas. Cada fragmento recibe como
+  contexto la cola del fragmento anterior YA CORREGIDO, para mantener
+  coherencia de puntuación y estilo en los cortes, sin duplicar texto
+  en la salida.
+- Los archivos se procesan en paralelo (hilos) porque el cuello de
+  botella son las llamadas de red a la API (I/O), no la CPU.
+- Reintentos con backoff exponencial + jitter ante errores transitorios
+  de red / rate limiting.
+- Backend intercambiable (Anthropic / OpenAI) tras una interfaz común
+  (`LLMBackend`), para poder añadir otros proveedores sin tocar el
+  resto del pipeline.
 """
 
 from __future__ import annotations
 
+import argparse
 import logging
 import os
 import random
@@ -40,9 +84,9 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 # --------------------------------------------------------------------------- #
-# Optional SDK dependencies, imported defensively so the plugin can be
-# discovered/registered even if a given backend's SDK isn't installed --
-# only the backend actually used at call time needs its package present.
+# Dependencias opcionales: se importan de forma defensiva para que el
+# script se pueda inspeccionar, compilar y usar en --dry-run / --help
+# aunque el SDK del backend elegido no esté instalado.
 # --------------------------------------------------------------------------- #
 try:
     import anthropic
@@ -66,10 +110,17 @@ except ImportError:  # pragma: no cover
 
 
 LOGGER = logging.getLogger(__name__)
+API_KEY = None
+try:
+    API_KEY = userdata.get('API_KEY')
+except NameError:
+    LOGGER.info("El secreto '%s' no existe o no se tiene acceso", 'API_KEY')
+    API_KEY = None
+    pass
 
 
 # =========================================================================== #
-# Prompt de corrección (sin cambios respecto al script original)
+# Prompt de corrección
 # =========================================================================== #
 
 SYSTEM_PROMPT = """\
@@ -145,6 +196,7 @@ def estimate_tokens(text: str) -> int:
             return len(enc.encode(text))
         except Exception:  # pragma: no cover - fallback defensivo
             pass
+    # Heurística para español sin tiktoken: ~0.75 palabras por token.
     return int(len(text.split()) / 0.75)
 
 
@@ -160,7 +212,7 @@ def split_into_chunks(text: str, max_words: int) -> List[str]:
     if len(words) <= max_words:
         return [text]
     return [
-        " ".join(words[i: i + max_words])
+        " ".join(words[i : i + max_words])
         for i in range(0, len(words), max_words)
     ]
 
@@ -216,7 +268,7 @@ class AnthropicBackend(LLMBackend):
             raise ImportError(
                 "El paquete 'anthropic' no está instalado. Ejecuta: pip install anthropic"
             )
-        api_key = os.environ.get("ANTHROPIC_API_KEY")
+        api_key = os.environ.get("ANTHROPIC_API_KEY",API_KEY)
         if not api_key:
             raise EnvironmentError("Define la variable de entorno ANTHROPIC_API_KEY.")
         self.client = anthropic.Anthropic(api_key=api_key)
@@ -241,7 +293,7 @@ class OpenAIBackend(LLMBackend):
             raise ImportError(
                 "El paquete 'openai' no está instalado. Ejecuta: pip install openai"
             )
-        api_key = os.environ.get("OPENAI_API_KEY")
+        api_key = os.environ.get("OPENAI_API_KEY",API_KEY)
         if not api_key:
             raise EnvironmentError("Define la variable de entorno OPENAI_API_KEY.")
         self.client = openai.OpenAI(api_key=api_key)
@@ -266,7 +318,7 @@ class GoogleBackend(LLMBackend):
             raise ImportError(
                 "El paquete 'google-genai' no está instalado. Ejecuta: pip install google-genai"
             )
-        api_key = os.environ.get("GOOGLE_API_KEY")
+        api_key = os.environ.get("GOOGLE_API_KEY",API_KEY)
         if not api_key:
             raise EnvironmentError("Define la variable de entorno GOOGLE_API_KEY.")
         self.client = genai.Client(api_key=api_key)
@@ -276,14 +328,11 @@ class GoogleBackend(LLMBackend):
             model=self.gen_config.model,
             contents=user_prompt,
             config=genai.types.GenerateContentConfig(
-                # Fixed: use the passed-in system_prompt (matches the other
-                # two backends and the LLMBackend contract) instead of the
-                # module-level SYSTEM_PROMPT constant.
-                system_instruction=system_prompt,
-                temperature=self.gen_config.temperature,
-                max_output_tokens=self.gen_config.max_output_tokens,
-                automatic_function_calling=genai.types.AutomaticFunctionCallingConfig(disable=True),
-            ),
+              system_instruction=SYSTEM_PROMPT,
+              temperature=self.gen_config.temperature,
+              max_output_tokens=self.gen_config.max_output_tokens,
+              automatic_function_calling=genai.types.AutomaticFunctionCallingConfig(disable=True),
+            )
         )
         return response.text.strip()
 
@@ -297,54 +346,29 @@ BACKENDS: Dict[str, Callable[[GenerationConfig], LLMBackend]] = {
 DEFAULT_MODELS: Dict[str, str] = {
     "anthropic": "claude-sonnet-5",
     "openai": "gpt-4o",
-    "google": "gemma-4-31b-it",  # also supports 'gemma-2-9b-it' / 'gemma-2-27b-it'
-}
-
-_KEY_ENV_VARS: Dict[str, str] = {
-    "anthropic": "ANTHROPIC_API_KEY",
-    "openai": "OPENAI_API_KEY",
-    "google": "GOOGLE_API_KEY",
+    "google": "gemma-4-31b-it" # "gemini-1.5-flash", # Also supports 'gemma-2-9b-it' or 'gemma-2-27b-it'
 }
 
 
-def key_env_var_for(backend_name: str) -> str:
-    """The env var name a given backend reads its API key from."""
-    return _KEY_ENV_VARS.get(backend_name, "")
-
-
-def has_any_backend_key() -> bool:
-    """True if at least one of the three provider keys is configured.
-
-    Used as the tools' check_fn -- both tools are hidden from the model
-    entirely if none of the backends are usable yet.
-    """
-    return any(os.environ.get(v) for v in _KEY_ENV_VARS.values())
-
-
-def build_backend(
-    backend_name: str,
-    model: str,
-    temperature: float = 0.2,
-    max_output_tokens: int = 4096,
-    max_retries: int = 5,
-    base_backoff: float = 2.0,
-) -> LLMBackend:
-    backend_cls = BACKENDS.get(backend_name)
-    if backend_cls is None:
-        raise ValueError(f"Backend desconocido: {backend_name}. Opciones: {list(BACKENDS)}")
-    gen_config = GenerationConfig(
-        model=model,
-        temperature=temperature,
-        max_output_tokens=max_output_tokens,
-        max_retries=max_retries,
-        base_backoff=base_backoff,
-    )
-    return backend_cls(gen_config)
-
-
 # =========================================================================== #
-# Corrección de un texto (chunking + contexto deslizante)
+# Pipeline
 # =========================================================================== #
+
+@dataclass
+class PipelineConfig:
+    input_dir: Path
+    output_dir: Path
+    backend_name: str = "anthropic"
+    model: str = "claude-sonnet-5"
+    file_glob: str = "*.md"
+    max_chunk_words: int = 3000
+    max_workers: int = 3
+    overwrite: bool = False
+    dry_run: bool = False
+    temperature: float = 0.2
+    max_output_tokens: int = 4096
+    max_retries: int = 5
+
 
 def correct_text(raw_text: str, backend: LLMBackend, max_chunk_words: int) -> str:
     """Corrige un texto completo, troceándolo si hace falta y manteniendo
@@ -368,106 +392,144 @@ def correct_text(raw_text: str, backend: LLMBackend, max_chunk_words: int) -> st
     return "\n\n".join(corrected_chunks).strip()
 
 
-# =========================================================================== #
-# Corrección de un directorio (batch, hilos por archivo)
-# =========================================================================== #
+def process_file(path: Path, config: PipelineConfig, backend: Optional[LLMBackend]) -> None:
+    output_path = config.output_dir / f"{path.stem}_corregido.md"
 
-@dataclass
-class FileResult:
-    file: str
-    status: str  # "ok" | "skipped" | "error"
-    output: Optional[str] = None
-    error: Optional[str] = None
-    chunks: Optional[int] = None
+    if output_path.exists() and not config.overwrite:
+        LOGGER.info("Saltando %s (ya existe; usa --overwrite para regenerar).", path.name)
+        return
 
+    raw_text = path.read_text(encoding="utf-8")
 
-def _process_one_file(
-    path: Path,
-    output_dir: Path,
-    backend_name: str,
-    model: str,
-    max_chunk_words: int,
-    overwrite: bool,
-    temperature: float,
-    max_output_tokens: int,
-    max_retries: int,
-) -> FileResult:
-    output_path = output_dir / f"{path.stem}_corregido.md"
-
-    if output_path.exists() and not overwrite:
-        return FileResult(file=path.name, status="skipped", output=str(output_path))
-
-    try:
-        raw_text = path.read_text(encoding="utf-8")
-        # Each thread builds its own backend/client instance: the
-        # Anthropic/OpenAI SDKs don't guarantee full thread-safety for a
-        # shared client under heavy concurrent use.
-        backend = build_backend(
-            backend_name, model,
-            temperature=temperature,
-            max_output_tokens=max_output_tokens,
-            max_retries=max_retries,
+    if config.dry_run:
+        n_words = len(raw_text.split())
+        n_chunks = max(1, -(-n_words // config.max_chunk_words))  # división hacia arriba
+        LOGGER.info(
+            "[DRY-RUN] %s -> %d palabras, %d fragmento(s) estimado(s). No se llama a la API.",
+            path.name, n_words, n_chunks,
         )
-        corrected = correct_text(raw_text, backend, max_chunk_words)
-        output_dir.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(corrected, encoding="utf-8")
-        n_chunks = max(1, -(-len(raw_text.split()) // max_chunk_words))
-        return FileResult(file=path.name, status="ok", output=str(output_path), chunks=n_chunks)
-    except Exception as e:  # noqa: BLE001 - report per-file, don't kill the batch
-        LOGGER.exception("Error procesando %s", path.name)
-        return FileResult(file=path.name, status="error", error=str(e))
+        return
+
+    LOGGER.info("Procesando %s...", path.name)
+    assert backend is not None  # solo None en modo dry-run
+    corrected = correct_text(raw_text, backend, config.max_chunk_words)
+
+    config.output_dir.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(corrected, encoding="utf-8")
+    LOGGER.info("-> Guardado en %s", output_path)
 
 
-def correct_directory(
-    input_dir: str,
-    output_dir: str,
-    backend_name: str = "anthropic",
-    model: Optional[str] = None,
-    file_glob: str = "*.md",
-    max_chunk_words: int = 3000,
-    max_workers: int = 3,
-    overwrite: bool = False,
-    temperature: float = 0.2,
-    max_output_tokens: int = 4096,
-    max_retries: int = 5,
-) -> dict:
-    """Batch-correct every `file_glob` file in `input_dir`, writing corrected
-    copies into `output_dir`. Returns a JSON-serializable summary dict
-    (never raises -- callers get {"error": "..."} on hard failures)."""
-    in_path = Path(input_dir)
-    out_path = Path(output_dir)
-    model = model or DEFAULT_MODELS.get(backend_name, "")
+def run_pipeline(config: PipelineConfig) -> None:
+    config.output_dir.mkdir(parents=True, exist_ok=True)
 
-    if not in_path.is_dir():
-        return {"error": f"input_dir does not exist or is not a directory: {input_dir}"}
-
-    files = sorted(in_path.glob(file_glob))
+    files = sorted(config.input_dir.glob(config.file_glob))
     if not files:
-        return {"error": f"No files matching '{file_glob}' in {input_dir}"}
+        LOGGER.error("No se encontraron archivos '%s' en %s", config.file_glob, config.input_dir)
+        return
 
-    out_path.mkdir(parents=True, exist_ok=True)
+    gen_config = GenerationConfig(
+        model=config.model,
+        temperature=config.temperature,
+        max_output_tokens=config.max_output_tokens,
+        max_retries=config.max_retries,
+    )
 
-    results: List[FileResult] = []
-    with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        futures = {
-            executor.submit(
-                _process_one_file, f, out_path, backend_name, model,
-                max_chunk_words, overwrite, temperature, max_output_tokens, max_retries,
-            ): f
-            for f in files
-        }
+    backend_cls = BACKENDS.get(config.backend_name)
+    if backend_cls is None:
+        raise ValueError(f"Backend desconocido: {config.backend_name}. Opciones: {list(BACKENDS)}")
+
+    LOGGER.info(
+        "Procesando %d archivo(s) con backend=%s, modelo=%s%s",
+        len(files), config.backend_name, config.model,
+        " [DRY-RUN]" if config.dry_run else "",
+    )
+
+    def _worker(path: Path) -> None:
+        if config.dry_run:
+            process_file(path, config, backend=None)
+            return
+        # Cada hilo crea su propia instancia de cliente: los SDKs de
+        # Anthropic/OpenAI no garantizan thread-safety total del cliente
+        # compartido bajo uso concurrente intensivo.
+        backend = backend_cls(gen_config)
+        process_file(path, config, backend)
+
+    with ThreadPoolExecutor(max_workers=config.max_workers) as executor:
+        futures = {executor.submit(_worker, f): f for f in files}
         for future in as_completed(futures):
-            results.append(future.result())
+            path = futures[future]
+            try:
+                future.result()
+            except Exception:
+                LOGGER.exception("Error procesando %s", path.name)
 
-    results.sort(key=lambda r: r.file)
-    return {
-        "input_dir": str(in_path),
-        "output_dir": str(out_path),
-        "backend": backend_name,
-        "model": model,
-        "total_files": len(files),
-        "ok": sum(1 for r in results if r.status == "ok"),
-        "skipped": sum(1 for r in results if r.status == "skipped"),
-        "errors": sum(1 for r in results if r.status == "error"),
-        "files": [r.__dict__ for r in results],
-    }
+
+# =========================================================================== #
+# CLI
+# =========================================================================== #
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Corrige ortografía, gramática y puntuación de transcripciones "
+            "automáticas de YouTube en español, usando un LLM."
+        ),
+    )
+    parser.add_argument("--input-dir", type=Path, default=Path("./transcripciones"),
+                         help="Carpeta con los .md originales.")
+    parser.add_argument("--output-dir", type=Path, default=Path("./transcripciones_corregidas"),
+                         help="Carpeta donde guardar las versiones corregidas.")
+    parser.add_argument("--backend", choices=list(BACKENDS), default="anthropic",
+                         help="Proveedor del modelo de lenguaje.")
+    parser.add_argument("--model", default=None,
+                         help="Identificador del modelo. Por defecto: claude-sonnet-5 "
+                              "(anthropic) o gpt-4o (openai).")
+    parser.add_argument("--glob", dest="file_glob", default="*.md",
+                         help="Patrón de archivos a procesar dentro de input-dir.")
+    parser.add_argument("--max-chunk-words", type=int, default=3000,
+                         help="Tamaño máximo (en palabras) de cada fragmento enviado al modelo.")
+    parser.add_argument("--max-workers", type=int, default=3,
+                         help="Número de archivos a procesar en paralelo.")
+    parser.add_argument("--temperature", type=float, default=0.2)
+    parser.add_argument("--max-output-tokens", type=int, required=True)
+    parser.add_argument("--max-retries", type=int, default=5)
+    parser.add_argument("--overwrite", action="store_true",
+                         help="Regenera archivos aunque ya exista la versión corregida.")
+    parser.add_argument("--dry-run", action="store_true",
+                         help="Muestra qué se haría (palabras/fragmentos por archivo), sin llamar a la API.")
+    parser.add_argument("-v", "--verbose", action="store_true", help="Activa logging en modo DEBUG.")
+    return parser
+
+
+def main() -> None:
+    parser = build_arg_parser()
+    args = parser.parse_args()
+
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(message)s",
+        datefmt="%H:%M:%S",
+    )
+
+    model = args.model or DEFAULT_MODELS.get(args.backend, "")
+
+    config = PipelineConfig(
+        input_dir=args.input_dir,
+        output_dir=args.output_dir,
+        backend_name=args.backend,
+        model=model,
+        file_glob=args.file_glob,
+        max_chunk_words=args.max_chunk_words,
+        max_workers=args.max_workers,
+        overwrite=args.overwrite,
+        dry_run=args.dry_run,
+        temperature=args.temperature,
+        max_output_tokens=args.max_output_tokens,
+        max_retries=args.max_retries,
+    )
+
+    run_pipeline(config)
+
+
+if __name__ == "__main__":
+    main()
