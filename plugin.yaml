@@ -1,0 +1,26 @@
+name: transcript-corrector
+version: 1.0.0
+description: >-
+  Punctuate, capitalize, and paragraph-break raw Spanish (Spain) ASR
+  transcripts (e.g. unpunctuated YouTube speech-to-text) via an LLM,
+  without rewriting content, summarizing, or altering the speaker's
+  register.
+author: your-name-here
+license: MIT
+manifest_version: 2
+tags: [nlp, spanish, transcripts, text-correction, asr]
+
+provides_tools:
+  - correct_transcript_text
+  - correct_transcript_files
+
+# Deliberately NOT using requires_env here: the underlying script supports
+# three interchangeable backends (anthropic / openai / google), each with
+# its own API key. requires_env hard-gates the *whole plugin* on ONE var
+# being present, which would wrongly disable the openai/google paths for
+# a user who only configured OPENAI_API_KEY or GOOGLE_API_KEY.
+#
+# Instead, tools.py registers each tool with check_fn=has_backend_key_available,
+# which hides both tools only if NONE of the three keys are set. The specific
+# backend's key is then checked again inside the handler at call time, with a
+# clear {"error": "..."} JSON response if it's missing.
