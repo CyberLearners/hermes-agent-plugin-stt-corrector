@@ -42,6 +42,16 @@ CORRECT_TRANSCRIPT_TEXT = {
                 "description": "Max words per chunk sent to the model in one call.",
                 "default": 3000,
             },
+            "temperature": {
+                "type": "number",
+                "description": "Sampling temperature for the LLM.",
+                "default": 0.2,
+            },
+            "max_output_tokens": {
+                "type": "integer",
+                "description": "Maximum tokens to generate per request.",
+                "default": 8000,
+            },
         },
         "required": ["text"],
     },

@@ -61,9 +61,13 @@ def correct_transcript_text(args: dict, **kwargs) -> str:
 
     model = args.get("model") or corrector.DEFAULT_MODELS.get(backend_name, "")
     max_chunk_words = int(args.get("max_chunk_words", 3000))
+    temperature = float(args.get("temperature", 0.2))
+    max_output_tokens = int(args.get("max_output_tokens", 8000))
 
     try:
-        backend = corrector.build_backend(backend_name, model)
+        backend = corrector.build_backend(
+            backend_name, model, temperature=temperature, max_output_tokens=max_output_tokens
+        )
         corrected = corrector.correct_text(text, backend, max_chunk_words)
         return json.dumps({
             "corrected_text": corrected,

@@ -121,6 +121,7 @@ def estimate_tokens(text: str) -> int:
             return len(enc.encode(text))
         except Exception:  # pragma: no cover - fallback defensivo
             pass
+    # Heurística para español sin tiktoken: ~0.75 palabras por token.
     return int(len(text.split()) / 0.75)
 
 
