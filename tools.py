@@ -114,6 +114,8 @@ def correct_transcript_files(args: dict, **kwargs) -> str:
             max_chunk_words=int(args.get("max_chunk_words", 3000)),
             max_workers=int(args.get("max_workers", 3)),
             overwrite=bool(args.get("overwrite", False)),
+            temperature=float(args.get("temperature", 0.2)),
+            max_output_tokens=int(args.get("max_output_tokens", 8000)),
         )
         return json.dumps(result)
     except Exception as e:  # noqa: BLE001

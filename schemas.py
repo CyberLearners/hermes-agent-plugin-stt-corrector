@@ -109,6 +109,16 @@ CORRECT_TRANSCRIPT_FILES = {
                 "description": "Regenerate files even if a corrected version already exists.",
                 "default": False,
             },
+            "temperature": {
+                "type": "number",
+                "description": "Sampling temperature for the LLM.",
+                "default": 0.2,
+            },
+            "max_output_tokens": {
+                "type": "integer",
+                "description": "Maximum tokens to generate per request.",
+                "default": 8000,
+            },
         },
         "required": ["input_dir", "output_dir"],
     },
