@@ -1,29 +1,5 @@
 """
 corrector.py -- Correction engine for Spanish ASR transcripts.
-
-Ported from the original standalone CLI script (correct_transcripts.py)
-into a library module used by this plugin's tool handlers.
-
-Differences from the original script:
-- The Colab `userdata.get("API_KEY")` fallback was dropped -- it only
-  applied inside Google Colab notebooks and was dead code anywhere else
-  (the NameError it depended on to no-op was itself a tell).
-- `GoogleBackend._call` now uses the `system_prompt` argument it receives
-  (`system_instruction=system_prompt`) instead of silently reading the
-  module-level `SYSTEM_PROMPT` constant. That was inconsistent with
-  `AnthropicBackend` / `OpenAIBackend` and with the `LLMBackend` ABC's
-  contract -- harmless today because the two always happen to be equal,
-  but a latent bug if that ever changes.
-- argparse/CLI plumbing and `main()` are gone. The directory-batch
-  workflow (previously `process_file` + `run_pipeline`) is exposed as
-  `correct_directory()`, returning a structured summary dict instead of
-  only logging.
-- `PipelineConfig` / `dry_run` were dropped -- not meaningful as a
-  synchronous tool call. Add back later if you want a "preview only"
-  mode.
-
-Everything else -- system prompt, chunking strategy, sliding-context
-continuity between chunks, retry/backoff -- is unchanged.
 """
 
 from __future__ import annotations
@@ -69,7 +45,7 @@ LOGGER = logging.getLogger(__name__)
 
 
 # =========================================================================== #
-# Prompt de corrección (sin cambios respecto al script original)
+# Prompt de corrección
 # =========================================================================== #
 
 SYSTEM_PROMPT = """\
@@ -276,9 +252,6 @@ class GoogleBackend(LLMBackend):
             model=self.gen_config.model,
             contents=user_prompt,
             config=genai.types.GenerateContentConfig(
-                # Fixed: use the passed-in system_prompt (matches the other
-                # two backends and the LLMBackend contract) instead of the
-                # module-level SYSTEM_PROMPT constant.
                 system_instruction=system_prompt,
                 temperature=self.gen_config.temperature,
                 max_output_tokens=self.gen_config.max_output_tokens,
